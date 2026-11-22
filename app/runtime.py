@@ -32,6 +32,7 @@ BOT_COMMANDS = [
     BotCommand(command="start", description="Справка"),
     BotCommand(command="addchat", description="Добавить чат в мониторинг"),
     BotCommand(command="addkeyword", description="Добавить ключевое слово"),
+    BotCommand(command="keywords", description="Слова с кнопками удаления"),
     BotCommand(command="remove", description="Удалить чат или слово"),
     BotCommand(command="pause", description="Пауза для чата"),
     BotCommand(command="resume", description="Снять паузу"),

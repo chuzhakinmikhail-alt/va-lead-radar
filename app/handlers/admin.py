@@ -6,14 +6,21 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import logging
 from datetime import datetime, timezone
 
-from aiogram import Router
+from aiogram import F, Router
 from aiogram.filters import Command, CommandObject
-from aiogram.types import BufferedInputFile, Message
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 
 from ..config import Config
 from ..db import Database
@@ -80,8 +87,9 @@ HELP_TEXT = (
     "/pause, /resume — пауза/снятие для текущего чата\n"
     "/remove chat &lt;chat_id&gt; — удалить чат\n\n"
     "<b>Ключевые слова</b>\n"
+    "/keywords — список слов с кнопками удаления\n"
     "/addkeyword &lt;слово&gt; — добавить слово и сразу поискать по нему\n"
-    "/remove keyword &lt;слово&gt; — удалить ключевое слово\n"
+    "/remove &lt;слово&gt; — удалить ключевое слово\n"
     "ℹ️ Дальше слово работает само: всё новое, что подходит, приходит карточкой.\n\n"
     "<b>Прочее</b>\n"
     "/list — показать чаты, источники и слова\n"
@@ -218,9 +226,10 @@ async def cmd_remove(
     args = (command.args or "").strip()
     if not args:
         await message.answer(
-            "Использование:\n"
-            "<code>/remove chat -1001234567890</code>\n"
-            "<code>/remove keyword ищу разработчика</code>"
+            "Что удалить?\n"
+            "<code>/remove верстка</code> — ключевое слово\n"
+            "<code>/remove chat -1001234567890</code> — чат\n\n"
+            "Список слов с кнопками удаления: /keywords"
         )
         return
 
@@ -242,18 +251,142 @@ async def cmd_remove(
 
     if target in {"keyword", "слово"}:
         if not value:
-            await message.answer("Укажите слово: <code>/remove keyword ищу разработчика</code>")
+            await message.answer("Укажите слово: <code>/remove ищу разработчика</code>")
             return
-        if await db.remove_keyword(value):
-            await message.answer(f"🗑 Ключевое слово удалено: <b>{value}</b>")
-            logger.info("Keyword removed: %r", value)
-        else:
-            await message.answer(f"⚠️ Ключевое слово не найдено: <b>{value}</b>")
+        await _delete_keyword(message, db, value)
         return
 
+    # Bare argument: a number is a chat id, anything else is a keyword. This is
+    # what people actually type, so /remove <слово> has to work without the
+    # "keyword" prefix.
+    if _parse_chat_id(args) is not None:
+        chat_id = _parse_chat_id(args)
+        if await db.remove_chat(chat_id):
+            await message.answer(f"🗑 Чат <code>{chat_id}</code> удалён из мониторинга.")
+            logger.info("Chat %s removed", chat_id)
+        else:
+            await message.answer(f"⚠️ Чат <code>{chat_id}</code> не найден.")
+        return
+
+    await _delete_keyword(message, db, args)
+
+
+async def _delete_keyword(message: Message, db: Database, keyword: str) -> None:
+    """Remove one keyword and say what happened, including near misses."""
+    keyword = keyword.strip()
+    if await db.remove_keyword(keyword):
+        await message.answer(f"🗑 Ключевое слово удалено: <b>{html.escape(keyword)}</b>")
+        logger.info("Keyword removed: %r", keyword)
+        return
+
+    # Deleting by hand is easy to get wrong (case, spacing, typos), so point at
+    # the stored spelling instead of only saying "not found".
+    stored = await db.list_keywords()
+    similar = _similar_keywords(keyword, stored)
+    if similar:
+        hints = ", ".join(f"<code>{html.escape(s)}</code>" for s in similar)
+        await message.answer(
+            f"⚠️ Слова <b>{html.escape(keyword)}</b> нет. Похожие: {hints}\n"
+            "Удалить можно кнопкой: /keywords"
+        )
+        return
     await message.answer(
-        "Неизвестная цель. Используйте <code>chat</code> или <code>keyword</code>."
+        f"⚠️ Ключевое слово не найдено: <b>{html.escape(keyword)}</b>\n"
+        "Все слова с кнопками удаления: /keywords"
     )
+
+
+def _similar_keywords(needle: str, stored: list[str], limit: int = 5) -> list[str]:
+    """Stored keywords that look like what the user typed."""
+    needle_low = needle.strip().lower()
+    return [kw for kw in stored if needle_low and needle_low in kw][:limit]
+
+
+@router.message(Command("keywords"))
+async def cmd_keywords(message: Message, config: Config, db: Database) -> None:
+    if not await _guard(message, config):
+        return
+    keywords = await db.list_keywords()
+    await message.answer(
+        _keywords_text(keywords), reply_markup=_keywords_keyboard(keywords)
+    )
+
+
+def _keywords_text(keywords: list[str]) -> str:
+    if not keywords:
+        return (
+            "🔑 <b>Ключевые слова</b>\n\n<i>Список пуст.</i>\n"
+            "Добавьте слово: <code>/addkeyword нужен бот</code>"
+        )
+    return (
+        f"🔑 <b>Ключевые слова</b> ({len(keywords)})\n\n"
+        "Нажмите на слово, чтобы удалить его.\n"
+        "Добавить новое: <code>/addkeyword нужен сайт</code>"
+    )
+
+
+def _keyword_digest(keyword: str) -> str:
+    """Short stable id for a keyword, used in callback_data.
+
+    Telegram caps callback_data at 64 bytes and Cyrillic takes two bytes per
+    character, so the keyword itself cannot be the payload. A digest also beats
+    a list index: an index silently points at a different word once the list
+    changes, which would delete the wrong one.
+    """
+    return hashlib.sha1(keyword.encode("utf-8")).hexdigest()[:12]
+
+
+def _keywords_keyboard(keywords: list[str]):
+    """One button per keyword, two per row."""
+    if not keywords:
+        return None
+    rows = []
+    for index in range(0, len(keywords), 2):
+        row = [
+            InlineKeyboardButton(
+                text=f"🗑 {keyword}"[:60],
+                callback_data=f"kw:del:{_keyword_digest(keyword)}",
+            )
+            for keyword in keywords[index : index + 2]
+        ]
+        rows.append(row)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@router.callback_query(F.data.startswith("kw:del:"))
+async def on_keyword_delete(
+    callback: CallbackQuery, config: Config, db: Database
+) -> None:
+    if not config.can_manage(callback.from_user.id if callback.from_user else None):
+        await callback.answer("⛔ Команда доступна только администратору.", show_alert=True)
+        return
+
+    digest = (callback.data or "").split(":")[-1]
+    keyword = next(
+        (kw for kw in await db.list_keywords() if _keyword_digest(kw) == digest),
+        None,
+    )
+    if keyword is None:
+        # Deleted from another device or the list changed since rendering.
+        await callback.answer(
+            "Этого слова уже нет, обновите список: /keywords", show_alert=True
+        )
+        return
+
+    if await db.remove_keyword(keyword):
+        logger.info("Keyword removed via button: %r", keyword)
+        remaining = await db.list_keywords()
+        try:
+            await callback.message.edit_text(
+                _keywords_text(remaining) + f"\n\n🗑 Удалено: <b>{html.escape(keyword)}</b>",
+                reply_markup=_keywords_keyboard(remaining),
+            )
+        except Exception as exc:  # noqa: BLE001 - the deletion already happened
+            logger.warning("Could not update the keyword list message: %s", exc)
+        await callback.answer(f"Удалено: {keyword}")
+        return
+
+    await callback.answer("Слово уже удалено", show_alert=True)
 
 
 @router.message(Command("pause", "resume"))
