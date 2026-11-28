@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
@@ -70,8 +71,18 @@ class Runtime:
         await self.bot.session.close()
 
 
+def _database_host(url: str) -> str:
+    """Hostname only: the DSN carries the password, so never log it whole."""
+    if not url:
+        return ""
+    try:
+        return urlsplit(url).hostname or ""
+    except ValueError:
+        return ""
+
+
 async def _connect_with_retry(
-    db: Database, attempts: int = 8, delay_seconds: float = 3.0
+    db: Database, attempts: int = 8, delay_seconds: float = 3.0, host: str = ""
 ) -> None:
     """Connect to storage, retrying while a managed database wakes up.
 
@@ -96,13 +107,31 @@ async def _connect_with_retry(
                 delay_seconds,
             )
             await asyncio.sleep(delay_seconds)
-    raise RuntimeError(f"Could not reach the database after {attempts} attempts") from last_error
+
+    # A name that never resolves is not a slow wake-up: the instance is gone
+    # (Render deletes free Postgres 30 days after creation, taking the DNS name
+    # with it). Saying so beats "could not reach the database", which sent us
+    # looking for a network problem.
+    unresolvable = isinstance(last_error, OSError) and getattr(
+        last_error, "errno", None
+    ) in {-2, -3}
+    hint = ""
+    if unresolvable:
+        hint = (
+            f" The host {host or '<unknown>'} does not resolve, so the database"
+            " instance no longer exists. On Render a free Postgres is deleted 30"
+            " days after creation: create a new one and update DATABASE_URL."
+        )
+    raise RuntimeError(
+        f"Could not reach the database after {attempts} attempts "
+        f"({host or 'unknown host'}): {last_error}.{hint}"
+    ) from last_error
 
 
 async def build_runtime(config: Config) -> Runtime:
     """Create storage, the LLM client, the bot and the dispatcher."""
     db = create_database(config)
-    await _connect_with_retry(db)
+    await _connect_with_retry(db, host=_database_host(config.database_url))
     seeded = await db.seed_keywords(config.default_keywords)
     if seeded:
         logger.info("Applied %d default keyword(s)", seeded)

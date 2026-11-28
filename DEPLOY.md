@@ -165,6 +165,8 @@ Render пересобирает сервис на каждый push в ветк�
 | `secret token contains illegal characters` | Значение `WEBHOOK_SECRET` содержит символы, недопустимые в Telegram. Бот хэширует секрет, поэтому такой ошибки быть не должно — убедитесь, что развёрнута актуальная версия `main.py`. |
 | Бот не видит обычные сообщения в группе | Не отключён privacy mode (шаг 1). |
 | `DATABASE_URL is not set` при старте | Бот отказывается работать на Render с SQLite: диск стирается, лиды потерялись бы. Добавьте `DATABASE_URL`. |
+| Логи: `socket.gaierror: Name or service not known`, затем `Could not reach the database` | Бесплатный Postgres на Render **удалён**: он живёт 30 дней с момента создания, и вместе с ним пропадает DNS-имя. Проверьте `expiresAt`: `curl -H "Authorization: Bearer $RENDER_API_KEY" https://api.render.com/v1/postgres`. Лечение: создать новую базу и обновить `DATABASE_URL`. Данные из старой не переносятся — она уже удалена. |
+| Бот молчит, `getWebhookInfo` показывает `pending_update_count > 0` и `Read timeout expired` | Сервис не запустился и не отвечает на вебхук. Смотрите логи Render: почти всегда это падение при старте, а не проблема Telegram. |
 | Лиды приходят, но карточек нет | Не задан ни `ADMIN_ID`, ни `ADMIN_IDS`. В логе будет предупреждение. |
 | «⛔ Команда доступна только администратору» | Задан `OPEN_COMMANDS=false`, а ваш ID нет в `ADMIN_ID`/`ADMIN_IDS`. Уберите переменную или добавьте ID. |
 | «⛔ Эта команда только для администратора» | Это `/poll`. Он всегда админский: тратит квоту LLM. |
