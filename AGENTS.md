@@ -234,6 +234,44 @@ Neon (Postgres) + Render (webhook-сервис). Полная инструкци
   хэши для дедупликации начнутся заново — поэтому после переезда возможны
   повторы старых карточек.
 
+### Карта баз данных (проверено 2026-11-28)
+
+Все сервисы Render, кроме этого бота, уже работали на Neon. Render Postgres
+использовался только `va-lead-radar`, и именно он истёк. Актуальная карта:
+
+| Сервис | База |
+|---|---|
+| `va-lead-radar` | Neon `ep-blue-hall` / `va_lead_radar` (перенесён 2026-11-28) |
+| `va-content-repurposer` | Neon `ep-blue-hall` / `va_repurposer` |
+| `va-music`, `brobot`, `va-digital` | Neon `ep-blue-hall` / `neondb`, каждый в своей схеме |
+| `vapay` | Neon `ep-mute-bird` / `vapay` |
+| `aiopen-agent` | Neon `ep-mute-bird` / `neondb` |
+| `va-digital-support-bot`, `-3j5s` | Neon `ep-fancy-mode` / `neondb` |
+| `ryadom`, `va-digital-studio`, `voiceagent` | без внешней БД |
+
+Схемы в общей `neondb` разведены: `va_music`, `brobot`, `public`. `brobot`
+использует `DB_SCHEMA` и `schema_translate_map`, потому что пулер Neon теряет
+`search_path`. **Не полагайтесь на `search_path` в DSN при работе с Neon.**
+
+### Осторожно с PUT /env-vars
+
+`PUT /services/{id}/env-vars` **заменяет весь набор**, а не одну переменную.
+Одиночный `PUT` с одним `DATABASE_URL` стёр `BOT_TOKEN`, `ADMIN_ID`,
+`LLM_API_KEY`, `WEBHOOK_SECRET` и остальные, и сервис упал с
+`Missing required environment variables`. Чтобы менять одну переменную, сначала
+прочитать текущие через `GET`, добавить/заменить нужную и отправить **полный**
+список. `PATCH` для этого эндпоинта не поддерживается.
+
+### Перенос базы в Neon
+
+Бесплатный Render Postgres не принимает внешние подключения (TLS-хендшейк
+обрывается). Чтобы снять дамп, добавьте свой IP в `ipAllowList`
+(`PATCH /postgres/{id}`, `[{"cidrBlock":"<ip>/32"}]`), затем `pg_dump`, и
+**обязательно** верните список к `[]` после переноса. У Neon `pg_dump`/`pg_restore`
+работают, а залить дамп можно `psql -f`. Схема приложения создаётся сама при
+старте (`POSTGRES_SCHEMA` + `POSTGRES_MIGRATIONS`), поэтому пустую базу можно
+отдать боту как есть.
+
 ### Управление ключевыми словами
 
 - Раньше удалить слово можно было только через `/remove keyword <слово>`, а
